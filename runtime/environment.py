@@ -12,7 +12,7 @@ from env.mmuav_env import MMUAVEnv, POSITION_AUTO_NONE
 from observations import MuJoCoObservationProvider, ObservationConfig, collect_for_agent
 from observations.process import ProcessObservation
 from tools import AggressivePerchTool, AggressiveTakeoffTool, CrawlTool, FlyWaypointTool, LandTool, TakeoffTool, DetectPlanesConfig, DetectPlanesTool
-from tools.tasks import PlanningRequest, ComputationRequest
+from tools.tasks import PlanningRequest, ComputationRequest, attach_energy
 from .events import EventBus, describe_error
 from .preview import PreviewRenderer, WorldCamera
 
@@ -196,14 +196,22 @@ class EnvironmentRuntime:
             self._env.agent_state_machine.complete_think(ThinkOutcome.TOOL)
             self._process_pending = None
             self._plane_pending = None
+            energy_meter = getattr(self._env, "energy_meter", None)
+            energy_span = energy_meter.start_span() if energy_meter is not None else None
+            start_energy = energy_span.start if energy_span is not None else None
             self._active = {
                 "turn_id": turn_id,
                 "process": None if Tool is DetectPlanesTool else ProcessObservation(
-                    command["tool"], self._env.observe()["time"], self._process_interval),
+                    command["tool"],
+                    self._env.observe()["time"],
+                    self._process_interval,
+                    start_energy=start_energy,
+                ),
                 "cancel_event": cancel_event,
                 "task": tool.iter_execute(command),
                 "completion": completion,
                 "planning": None,
+                "energy_span": energy_span,
             }
 
         self._invoke(start)
@@ -298,9 +306,14 @@ class EnvironmentRuntime:
             # RC edge reentrantly. Do not close a currently executing generator.
             if not active["task"].gi_running:
                 active["task"].close()
+            delta = None
+            span = active.get("energy_span")
+            if span is not None and self._env is not None:
+                active["energy_span"] = None
+                delta = self._env.energy_meter.finish_span(span)
             if not active["completion"].done():
                 active["completion"].set_result(
-                    {"status": "terminated", "reason": reason}
+                    attach_energy({"status": "terminated", "reason": reason}, delta)
                 )
 
     def _cancel_now(self, reason):
@@ -350,14 +363,23 @@ class EnvironmentRuntime:
             if isinstance(request, (PlanningRequest, ComputationRequest)):
                 active["planning"] = self._planner.submit(request.compute)
         except StopIteration as done:
+            delta = None
+            span = active.get("energy_span")
+            if span is not None and self._env is not None:
+                active["energy_span"] = None
+                delta = self._env.energy_meter.finish_span(span)
             if self._active is active:
                 if active["process"] is not None:
                     active["process"].end_time = self._env.observe()["time"]
                     self._process_pending = (active["turn_id"], active["process"])
                 self._active = None
             if not active["completion"].done():
-                active["completion"].set_result(done.value)
+                active["completion"].set_result(attach_energy(done.value, delta))
         except Exception as exc:
+            span = active.get("energy_span")
+            if span is not None and self._env is not None:
+                active["energy_span"] = None
+                self._env.energy_meter.cancel_span(span)
             self._active = None
             if not active["completion"].done():
                 active["completion"].set_exception(exc)
@@ -366,6 +388,7 @@ class EnvironmentRuntime:
     def _publish_snapshot(self):
         state = self._env.observe()
         agent = self._env.agent_state_machine
+        energy_meter = getattr(self._env, "energy_meter", None)
         status = {
             "ready": True,
             "scene_id": self._env.scene_id,
@@ -383,6 +406,8 @@ class EnvironmentRuntime:
             "camera": self._camera,
             "world_camera": self._world_camera.state(),
         }
+        if energy_meter is not None:
+            status["energy"] = energy_meter.snapshot().to_dict()
         with self._lock:
             self._status = status
 

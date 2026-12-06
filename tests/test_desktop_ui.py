@@ -123,6 +123,8 @@ class DesktopTests(unittest.TestCase):
         window._refresh()
         self.assertEqual(window.scene_selector.count(), len(SCENES))
         self.assertEqual(window.status_labels["suckers"].text(), "开 / 关 / 开 / 关")
+        self.assertEqual(window.status_labels["power"].text(), "—")
+        self.assertEqual(window.status_labels["energy"].text(), "—")
         window.scene_selector.setCurrentIndex(3)
         window.reload_scene_button.click()
         self.assertEqual(runner.reloaded_scene, "map4")
@@ -261,10 +263,18 @@ class DesktopTests(unittest.TestCase):
             **state,
             "authority_source": "no_joystick",
             "authorized": True,
+            "energy": {
+                "total_j": 1350.0,
+                "actuation_j": 1305.0,
+                "instant_power_w": {"total": 454.2, "actuation": 439.2},
+            },
         }
         window._refresh()
         self.assertIn("无手柄自动授权", window.status_labels["control"].text())
         self.assertIn("未检测到手柄", window.chat.toPlainText())
+        self.assertEqual(window.status_labels["power"].text(), "454.2 W / 439.2 W")
+        self.assertIn("1350.0 J", window.status_labels["energy"].text())
+        self.assertIn("1305.0 J", window.status_labels["energy"].text())
         window.close()
         deadline = time.monotonic() + 3
         while window.isVisible() and time.monotonic() < deadline:
