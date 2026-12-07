@@ -15,6 +15,7 @@ if __package__:
     from .controller.se3_controller import SE3Controller, VehicleState
     from .controller.motor_mixer import Mixer
     from .flight_state_machine import FlightState, FlightStateMachine, SUCKER_NAMES
+    from .energy import EnergyConfig, EnergyMeter
     from .scenes import load_scene_model
     from . import geometry
 else:
@@ -23,6 +24,7 @@ else:
     from controller.se3_controller import SE3Controller, VehicleState
     from controller.motor_mixer import Mixer
     from flight_state_machine import FlightState, FlightStateMachine, SUCKER_NAMES
+    from energy import EnergyConfig, EnergyMeter
     from scenes import load_scene_model
     import geometry
 
@@ -638,7 +640,8 @@ class MMUAVEnv:
 
     def __init__(self, flight_state_machine=None, *, agent_state_machine=None,
                  joystick_reader=None, position_gains=(12.0, 8.0, 8.0),
-                 auto_agent_without_joystick=False, scene_id="map1"):
+                 auto_agent_without_joystick=False, scene_id="map1",
+                 energy_config: EnergyConfig | None = None):
         global joystick
         if MMUAVEnv._active is not None:
             raise RuntimeError("Only one active MMUAVEnv is supported")
@@ -673,6 +676,7 @@ class MMUAVEnv:
         position_controller.set_parameters(*gains)
         self._closed = False
         mujoco.mj_forward(self.model, self.data)
+        self.energy_meter = EnergyMeter(self.model, self.data, config=energy_config)
         MMUAVEnv._active = self
 
     def reload_scene(self, scene_id, *, scene_model=None):
@@ -690,6 +694,7 @@ class MMUAVEnv:
         position_controller.set_parameters(*gains)
         self.scene_id = scene_id
         mujoco.mj_forward(self.model, self.data)
+        self.energy_meter.reset(self.model, self.data)
 
     def _check_open(self):
         if self._closed:
@@ -932,9 +937,23 @@ class MMUAVEnv:
         self._check_open()
         return get_position_auto_mode()
 
+    def get_energy_snapshot(self):
+        self._check_open()
+        return self.energy_meter.snapshot()
+
     def step(self):
         self._check_open()
+        t_before = float(self.data.time)
         mujoco.mj_step(self.model, self.data)
+        dt = float(self.data.time) - t_before
+        if dt <= 0.0:
+            dt = float(self.model.opt.timestep)
+        self.energy_meter.step(
+            self.model,
+            self.data,
+            dt=dt,
+            flight_state=self.flight_state_machine.state.value,
+        )
 
     def close(self):
         global joystick, model_stop_callback, agent_state_machine

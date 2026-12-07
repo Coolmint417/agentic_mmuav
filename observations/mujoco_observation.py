@@ -140,6 +140,9 @@ class MuJoCoObservationProvider(ObservationProvider):
             "sucker_order": list(SUCKER_NAMES),
             "rgb": {"camera": self.config.camera_name},
         }
+        energy_meter = getattr(self.environment, "energy_meter", None)
+        if energy_meter is not None:
+            payload["energy"] = energy_meter.snapshot().to_dict()
         if rgb_image is None:
             renderer = self._get_renderer()
             renderer.update_scene(data, camera=self.config.camera_name)

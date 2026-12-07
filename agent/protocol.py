@@ -11,13 +11,84 @@ class GenerationCancelled(RuntimeError):
     pass
 
 
+def _balanced_json(text):
+    start = None
+    for index, char in enumerate(text):
+        if char in "{[":
+            start = index
+            break
+    if start is None:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                return text[start:index + 1]
+    return None
+
+
+def _json_candidates(payload):
+    yield payload
+    for block in re.findall(r"```(?:json)?\s*(.*?)```", payload, re.DOTALL):
+        block = block.strip()
+        if block:
+            yield block
+    balanced = _balanced_json(payload)
+    if balanced is not None:
+        yield balanced
+
+
+def _decode_decision(payload):
+    last_error = None
+    for candidate in _json_candidates(payload):
+        try:
+            decision = json.loads(candidate)
+        except (ValueError, TypeError) as exc:
+            last_error = exc
+            continue
+        if isinstance(decision, str):
+            try:
+                decision = json.loads(decision)
+            except (ValueError, TypeError) as exc:
+                last_error = exc
+                continue
+        if isinstance(decision, list) and len(decision) == 1 and isinstance(decision[0], dict):
+            decision = decision[0]
+        return decision
+    if last_error is not None:
+        raise last_error
+    raise ValueError("Decision must be one JSON object")
+
+
 def parse_decision(text):
-    payload = text.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", payload, re.DOTALL)
-    decision = json.loads(fenced.group(1) if fenced else payload)
+    payload = str(text).strip()
+    decision = _decode_decision(payload)
     json.dumps(decision, allow_nan=False)
     if not isinstance(decision, dict):
         raise ValueError("Decision must be one JSON object")
+    # Some OpenAI-compatible models wrap no-argument tools as
+    # {"tool": "takeoff", "arguments": {}}; empty arguments carry no meaning.
+    decision = {
+        key: value
+        for key, value in decision.items()
+        if not (key in {"arguments", "args", "parameters", "input"} and not value)
+    }
     if set(decision) == {"final"}:
         if not isinstance(decision["final"], str) or not decision["final"].strip():
             raise ValueError("final must be a nonempty string")
@@ -91,6 +162,7 @@ If no feasible next action can be established from the available observations, e
 TIMING AND FEEDBACK
 Waypoint time is positive, strictly increasing seconds from THIS tool execution start, not global simulation time. Allow enough time for smooth motion; for unobstructed translation, start conservatively around 0.4 m/s average and at least 2 seconds per segment. These are planning guidelines, not enforced controller limits.
 Use the latest observation and tool result. Timeout is NOT success. Compare actual position with the original task destination before declaring completion.
+When observation.energy or tool_result.energy is present, it reports estimated physical energy consumption in Joules (J) and power in Watts (W): actuation_j covers locomotion actuators (rotors, crawling servo, suction cups), while total_j also includes onboard avionics baseline power (breakdown_j separates rotors/servo/adhesion/avionics). Hovering and flying consume high rotor power, whereas surface crawling or perched adhesion with motors off consumes far less actuation power; use these values together with elapsed_seconds when reasoning about energy-saving or time-saving tradeoffs.
 The RGB in the newest observation message is the current view; RGBs in earlier user messages are historical observation keyframes. observation.process, when present, describes RGB/motion samples from the just-completed tool, ordered by simulation time. Match each frame's rgb_attachment to its named image. These are historical frames, not current views. position and velocity are world NWU (m, m/s); rpy is radians; angular_velocity is body-frame rad/s. Use the time sequence to assess motion and obstacles, but use the current observation for the next action. Process depth is not supplied. Each earlier observation message retains its own RGB and optional depth keyframe while it remains in conversation history; use that message's timestamp and state to interpret it. Earlier tools' intermediate process images and sampled motion records are not retained. Numeric state remains usable even if the image is uninformative.
 When observation.depth is present, a second image named depth accompanies the current RGB. It is camera-forward Z depth in meters, NOT a color photo or radial distance. White=near; grayscale intensity I encodes depth_m=10*(1-I/255); black means >=10m or no return. Use depth metadata and sector_min_m (3x3 image grid) for metric distances. RGB and depth are captured at the same simulation instant, but may have different resolutions. Depth is first-person only; it does not show rear obstacles, and point depths do not certify clearance for the whole UAV or a curved trajectory. Historical observation RGB/depth keyframes remain bound to their original messages; do not confuse them with the latest observation.
 FPV CAMERA OFFSET AND SURFACE LOCALIZATION
