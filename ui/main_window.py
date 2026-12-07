@@ -227,6 +227,8 @@ class AgentWindow(QMainWindow):
             ("suckers", "吸盘（左前/左后/右后/右前）"),
             ("agent", "Agent 状态"),
             ("time", "仿真时间"),
+            ("power", "实时功率（总 / 运动）"),
+            ("energy", "累计能耗（总 / 运动）"),
             ("position", "世界位置 NWU / m"),
             ("yaw", "Yaw / rad"),
         ):
@@ -665,6 +667,20 @@ class AgentWindow(QMainWindow):
             if "sucker_states" in state else "—")
         self.status_labels["agent"].setText(state.get("agent_state", "—").upper())
         self.status_labels["time"].setText(f'{state.get("sim_time", 0.):.2f} s')
+        energy = state.get("energy")
+        if isinstance(energy, dict):
+            instant = energy.get("instant_power_w", {})
+            total_w = float(instant.get("total", 0.0))
+            act_w = float(instant.get("actuation", 0.0))
+            total_j = float(energy.get("total_j", 0.0))
+            act_j = float(energy.get("actuation_j", 0.0))
+            self.status_labels["power"].setText(f"{total_w:.1f} W / {act_w:.1f} W")
+            self.status_labels["energy"].setText(
+                f"{total_j:.1f} J ({total_j / 3600.0:.3f} Wh) / {act_j:.1f} J"
+            )
+        else:
+            self.status_labels["power"].setText("—")
+            self.status_labels["energy"].setText("—")
         camera_state = state.get("world_camera")
         if camera_state is not None:
             self.camera_fov.blockSignals(True)
